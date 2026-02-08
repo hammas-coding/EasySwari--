@@ -343,49 +343,40 @@ const searchRides = async (req, res) => {
 
 
 
-    // Get all active rides and filter manually by distance
-    // We only select the specific fields needed for the ride cards to keep it fast
-    const allActiveRides = await Ride.find(baseQuery)
-      .select("fromLocation toLocation departureTime estimatedArrivalTime basePrice availableSeats totalSeats travelType bookingType status driver vehicle")
-      .populate("driver", "fullName profilePicture rating")
-      .populate("vehicle", "vehicleModel vehicleNumberPlate vehicleType")
+    // Use MongoDB geospatial query for efficiency
+    // Match if either pickup or dropoff is within radius
+    baseQuery.$or = [
+      {
+        fromLocation: {
+          $geoWithin: {
+            $centerSphere: [[parseFloat(fromLng), parseFloat(fromLat)], radiusInRadians],
+          },
+        },
+      },
+      {
+        toLocation: {
+          $geoWithin: {
+            $centerSphere: [[parseFloat(toLng), parseFloat(toLat)], radiusInRadians],
+          },
+        },
+      },
+    ];
+
+    console.log("🔍 Optimized Search Query:", JSON.stringify(baseQuery, null, 2));
+
+    // Get rides matching the query
+    // Minimal population: just driver name and basic vehicle info for the card
+    const rides = await Ride.find(baseQuery)
+      .select("fromLocation toLocation departureTime basePrice availableSeats totalSeats travelType bookingType status driver vehicle")
+      .populate("driver", "fullName")
+      .populate("vehicle", "vehicleModel vehicleNumberPlate")
+      .sort({ departureTime: 1 }) // Sort by departure time
+      .limit(50) // Limit results
       .lean();
 
-    console.log(`📦 Retrieved ${allActiveRides.length} active rides for filtering`);
+    console.log(`📦 Retrieved ${rides.length} matching rides`);
 
-    // Helper function to calculate distance between two points using Haversine formula
-    const calculateDistance = (lat1, lon1, lat2, lon2) => {
-      const R = 6371; // Earth's radius in km
-      const dLat = (lat2 - lat1) * Math.PI / 180;
-      const dLon = (lon2 - lon1) * Math.PI / 180;
-      const a = 
-        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-        Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-        Math.sin(dLon / 2) * Math.sin(dLon / 2);
-      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-      return R * c; // Distance in km
-    };
-
-    // Filter rides where either pickup or dropoff is within distance
-    const rides = allActiveRides.filter(ride => {
-      const rideFromLng = ride.fromLocation.coordinates[0];
-      const rideFromLat = ride.fromLocation.coordinates[1];
-      const rideToLng = ride.toLocation.coordinates[0];
-      const rideToLat = ride.toLocation.coordinates[1];
-
-      // Calculate distances
-      const distanceFromPickup = calculateDistance(fromLat, fromLng, rideFromLat, rideFromLng);
-      const distanceToDropoff = calculateDistance(toLat, toLng, rideToLat, rideToLng);
-
-      // Match if either pickup or dropoff is within radius
-      return distanceFromPickup <= maxDistanceKm || distanceToDropoff <= maxDistanceKm;
-    });
-
-    // Sort by departure time and limit to 50
-    rides.sort((a, b) => new Date(a.departureTime) - new Date(b.departureTime));
-    const limitedRides = rides.slice(0, 50);
-
-    sendResponse(res, 200, true, `Found ${limitedRides.length} available rides`, limitedRides);
+    sendResponse(res, 200, true, `Found ${rides.length} available rides`, rides);
   } catch (error) {
     console.error("Search rides error:", error);
     sendResponse(res, 500, false, `Failed to search rides: ${error.message}`);
